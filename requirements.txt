@@ -1,0 +1,8 @@
+# requirements.txt
+fastapi
+uvicorn
+python-multipart
+python-jose[cryptography]
+pyjwt
+pydantic[email]
+python-dotenv
