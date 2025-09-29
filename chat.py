@@ -1,10 +1,12 @@
 # chat.py
-from typing import List, Optional
+from typing import List, Optional, Dict, Any, AsyncGenerator
 from database import DatabaseManager, ChatSession, Message
+from ai_service import AIService
 
 class ChatManager:
     def __init__(self):
         self.db_manager = DatabaseManager()
+        self.ai_service = AIService()
 
     def create_session(self, user_id: int, title: str) -> ChatSession:
         """Create a new chat session"""
@@ -30,31 +32,48 @@ class ChatManager:
         """Get all messages for a session"""
         return self.db_manager.get_session_messages(session_id)
 
-    def generate_ai_response(self, message: str, file_paths: List[str] = None) -> str:
+    def _prepare_context_messages(self, messages: List[Message]) -> List[Dict[str, Any]]:
+        """Prepare recent messages for AI context (last 5 human-bot pairs = 10 messages)"""
+        # Convert Message objects to dict format for AI service
+        context_messages = []
+        for msg in messages:
+            context_messages.append({
+                'role': msg.role,
+                'content': msg.content,
+                'file_paths': msg.file_paths,
+                'created_at': msg.created_at
+            })
+        return context_messages
+
+    async def generate_ai_response(self, message: str, session_id: int, file_paths: List[str] = None) -> AsyncGenerator[str, None]:
         """
-        Generate AI response (currently simulated)
-        In a real implementation, this would integrate with your AI model
+        Generate AI response with context from recent messages
         """
-        # Simulated AI responses based on input
-        responses = {
-            "hello": "Hello! How can I help you today?",
-            "hi": "Hi there! What would you like to chat about?",
-            "how are you": "I'm doing well, thank you for asking! How are you?",
-            "what can you do": "I can help you with various tasks like answering questions, having conversations, and analyzing any images you share with me.",
-            "default": "That's interesting! Tell me more about that topic. I'm here to help with any questions you might have."
-        }
+        try:
+            # Get recent messages for context
+            recent_messages = self.get_session_messages(session_id)
+            context_messages = self._prepare_context_messages(recent_messages)
+            
+            # Generate streaming response
+            async for chunk in self.ai_service.generate_chat_response(
+                message=message,
+                context_messages=context_messages,
+                image_paths=file_paths or []
+            ):
+                yield chunk
         
-        # Simple keyword matching for demo
-        message_lower = message.lower()
-        for key, response in responses.items():
-            if key in message_lower:
-                if file_paths:
-                    response += f" I can see you've shared {len(file_paths)} file(s) with me."
-                return response
-        
-        # Default response
-        response = responses["default"]
-        if file_paths:
-            response += f" I notice you've shared {len(file_paths)} file(s) - I can help analyze those too!"
-        
-        return response
+        except Exception as e:
+            error_msg = f"Error generating AI response: {str(e)}"
+            print(error_msg)
+            yield error_msg
+
+    async def analyze_images_batch(self, prompt: str, image_paths: List[str]) -> List[str]:
+        """
+        Analyze multiple images with a single prompt
+        """
+        try:
+            return await self.ai_service.analyze_images(prompt, image_paths)
+        except Exception as e:
+            error_msg = f"Error analyzing images: {str(e)}"
+            print(error_msg)
+            return error_msg

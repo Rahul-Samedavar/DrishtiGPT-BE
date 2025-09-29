@@ -46,45 +46,6 @@ async def startup_event():
     """Initialize database on startup"""
     db_manager.init_db()
 
-# Simulate AI analysis of image with prompt
-def simulate_ai_analysis(file_path: str, prompt: str) -> str:
-    """Simulate AI analysis of an image with a given prompt"""
-    # Extract file extension to determine image type
-    file_extension = Path(file_path).suffix.lower()
-    
-    # Simulate different responses based on prompt keywords and file type
-    prompt_lower = prompt.lower()
-    
-    responses = []
-    
-    # Add response based on file type
-    if file_extension in ['.jpg', '.jpeg']:
-        responses.append("This appears to be a JPEG image with good compression.")
-    elif file_extension in ['.png']:
-        responses.append("This is a PNG image with transparency support.")
-    elif file_extension in ['.gif']:
-        responses.append("This is a GIF image, possibly animated.")
-    else:
-        responses.append("This is an image file.")
-    
-    # Add responses based on prompt content
-    if "describe" in prompt_lower:
-        responses.append("Based on the visual analysis, I can see various elements and composition in this image.")
-    if "color" in prompt_lower:
-        responses.append("The color palette appears to have a mix of warm and cool tones.")
-    if "object" in prompt_lower:
-        responses.append("I can identify several objects and items in the scene.")
-    if "text" in prompt_lower:
-        responses.append("There may be textual elements visible in the image.")
-    if "quality" in prompt_lower:
-        responses.append("The image quality appears to be good with adequate resolution.")
-    
-    # Default response if no keywords match
-    if not responses:
-        responses.append("This image has been analyzed according to your prompt.")
-    
-    return " ".join(responses) + f" [Analysis performed with prompt: '{prompt}']"
-
 # Auth endpoints
 @app.post("/auth/signup", response_model=AuthResponse)
 async def signup(user_data: UserCreate):
@@ -157,17 +118,21 @@ async def bunch_analyze(
     title: str = Form(...),
     prompt: str = Form(...),
     files: List[UploadFile] = File(...),
-    base_url:str=Form(...),
+    base_url: str = Form(...),
     current_user: User = Depends(get_current_user)
 ):
-    """Analyze multiple images with the same prompt"""
+    """Analyze multiple images with the same prompt using real AI"""
     if not files:
         raise HTTPException(status_code=400, detail="No files provided")
     
     # Create analysis record
     analysis = db_manager.create_analysis(current_user.id, title, prompt)
     
-    # Process each file
+    # Collect all valid image files
+    valid_files = []
+    valid_urls = []
+    
+    # Process and save each file
     for file in files:
         if file.filename and file.content_type and file.content_type.startswith('image/'):
             # Generate unique filename
@@ -183,18 +148,35 @@ async def bunch_analyze(
             # Create URL for file access
             file_url = f"{base_url}/image/{unique_filename}"
             
-            # Simulate AI analysis
-            ai_response = simulate_ai_analysis(file_path, prompt)
-            
-            # Save analysis result
+            valid_files.append(file_path)
+            valid_urls.append(file_url)
+    
+    if not valid_files:
+        raise HTTPException(status_code=400, detail="No valid image files provided")
+    
+    try:
+        # Use AI service to analyze all images with the prompt
+        responses = await chat_manager.analyze_images_batch(prompt, valid_urls)
+        
+        # Save individual results (you could also analyze each image separately if needed)
+        for file_path, file_url,resp in zip(valid_files, valid_urls, responses):
             db_manager.add_analysis_result(
                 analysis_id=analysis.id,
                 file_path=file_path,
                 file_url=file_url,
-                response=ai_response
+                response=resp  # Same response for all in batch, or modify to analyze individually
             )
+        
+        return {"message": "Analysis completed successfully", "analysis_id": analysis.id}
     
-    return {"message": "Analysis completed successfully", "analysis_id": analysis.id}
+    except Exception as e:
+        # Clean up files if analysis fails
+        for file_path in valid_files:
+            try:
+                os.remove(file_path)
+            except:
+                pass
+        raise HTTPException(status_code=500, detail=f"Analysis failed: {str(e)}")
 
 @app.get("/list_analyses", response_model=List[AnalysisResponse])
 async def list_analyses(current_user: User = Depends(get_current_user)):
@@ -299,7 +281,7 @@ async def send_message(
     files: List[UploadFile] = File(default=[]),
     current_user: User = Depends(get_current_user)
 ):
-    """Send a message and get streaming response"""
+    """Send a message and get streaming AI response"""
     
     # Verify session belongs to user
     session = chat_manager.get_session(session_id, current_user.id)
@@ -335,40 +317,41 @@ async def send_message(
     
     # Generate streaming response
     async def generate_response():
-        # Simulate AI processing with predefined responses
-        responses = [
-            "I understand you're asking about ",
-            "that. Let me think about this... ",
-            "Based on your message, I can see that ",
-            "this is an interesting topic. ",
-            "Here's what I think: ",
-            "The key points to consider are... ",
-            "In conclusion, I hope this helps!"
-        ]
-        
         full_response = ""
-        for i, chunk in enumerate(responses):
-            # Simulate processing delay
-            await asyncio.sleep(0.5)
-            full_response += chunk
+        
+        try:
+            async for chunk in chat_manager.generate_ai_response(
+                message=message_text,
+                session_id=session_id,
+                file_paths=file_paths
+            ):
+                full_response += chunk
+                
+                # Stream the chunk
+                yield f"data: {json.dumps({'content': chunk, 'done': False})}\n\n"
             
-            # Stream the chunk
-            yield f"data: {json.dumps({'content': chunk, 'done': False})}\n\n"
+            # Save AI response to database
+            chat_manager.add_message(
+                session_id=session_id,
+                content=full_response.strip(),
+                role="assistant"
+            )
+            
+            # Send completion signal
+            yield f"data: {json.dumps({'content': '', 'done': True})}\n\n"
         
-        # Save AI response to database
-        chat_manager.add_message(
-            session_id=session_id,
-            content=full_response.strip(),
-            role="assistant"
-        )
-        
-        # Send completion signal
-        yield f"data: {json.dumps({'content': '', 'done': True})}\n\n"
+        except Exception as e:
+            error_msg = f"Error generating response: {str(e)}"
+            yield f"data: {json.dumps({'content': error_msg, 'done': True, 'error': True})}\n\n"
     
     return StreamingResponse(
         generate_response(),
         media_type="text/plain",
-        headers={"Content-Type": "text/event-stream"}
+        headers={
+            "Content-Type": "text/event-stream",
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive"
+        }
     )
 
 # Static HTML page for testing
@@ -381,10 +364,11 @@ async def get_test_page():
     <head>
         <title>Drishti GPT</title>
         <meta charset="UTF-8">
-
     </head>
     <body>
-    You were not supposed to be here
+        <h1>Drishti GPT API</h1>
+        <p>AI-powered chat and image analysis service is running!</p>
+        <p>Use the API endpoints for chat and analysis functionality.</p>
     </body>
     </html>
     """

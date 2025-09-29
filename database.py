@@ -124,6 +124,21 @@ class DatabaseManager:
                 FOREIGN KEY (analysis_id) REFERENCES analyses (id) ON DELETE CASCADE
             )
         """)
+
+        # cursor.execute("""
+        #     DELETE FROM analysis_results
+        # """)
+
+        # cursor.execute("""
+        #     DELETE FROM analyses
+        # """)
+
+        cursor.execute("""
+            SELECT * FROM analysis_results
+        """)
+
+        rows = cursor.fetchall()
+        print("Rows:", [list(x) for x in rows])
         
         conn.commit()
         conn.close()

@@ -6,3 +6,9 @@ python-jose[cryptography]
 pyjwt
 pydantic[email]
 python-dotenv
+passlib[bcrypt]
+
+python-dotenv
+openai
+aiofiles
+Pillow
